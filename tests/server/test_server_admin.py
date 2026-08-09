@@ -6,6 +6,11 @@ from io import BytesIO
 
 from server import models
 from server.routes.admin import _relative_time
+# Both routes exercised below (zip upload and the website-tile creator) run
+# the manifest through plugin_manager.load_manifest, which has decoded the
+# icon since the 2026-08-03 corrupt-icon fix — so an icon that isn't a real
+# image is rejected outright, and these fixtures have to be loadable.
+from tests.assets import MINIMAL_PNG
 from tests.server.conftest import TEST_ADMIN_PASSWORD, TEST_ADMIN_USERNAME
 
 
@@ -30,7 +35,7 @@ def _plugin_zip(manifest: dict, *, manifest_prefix="plugin/", extra_entries=None
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(f"{manifest_prefix}manifest.json", json.dumps(manifest))
-        zf.writestr(f"{manifest_prefix}icon.png", b"not-a-real-png-but-a-file")
+        zf.writestr(f"{manifest_prefix}icon.png", MINIMAL_PNG)
         for name, content in (extra_entries or {}).items():
             zf.writestr(name, content)
     return buf.getvalue()
@@ -285,6 +290,43 @@ def test_upload_rejects_invalid_manifest(app, client):
         assert models.get_plugin("phonics-site") is None
 
 
+def test_upload_rejects_undecodable_icon(app, client):
+    # The portal is the last place a corrupt icon can be caught cheaply: one
+    # that reaches a machine crash-loops the launcher (systemd's
+    # Restart=always relaunches straight into the same pygame.error, and the
+    # recovery hotkey can't help because restarting reproduces it). See the
+    # 2026-08-03 fix in plugin_manager.validate_manifest.
+    csrf = _login(client)
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("plugin/manifest.json", json.dumps(WEBSITE_MANIFEST))
+        zf.writestr("plugin/icon.png", b"\x89PNG\r\n\x1a\n" + b"not really an image")
+    client.post(
+        "/admin/plugins/upload",
+        data={"csrf_token": csrf, "plugin_zip": (BytesIO(buf.getvalue()), "phonics.zip")},
+        content_type="multipart/form-data",
+    )
+    with app.app_context():
+        assert models.get_plugin("phonics-site") is None
+
+
+def test_create_website_plugin_rejects_undecodable_icon(app, client):
+    csrf = _login(client)
+    client.post(
+        "/admin/plugins/create-website",
+        data={
+            "csrf_token": csrf,
+            "name": "Cool Math Games",
+            "url": "https://www.coolmathgames.com/",
+            "icon": (BytesIO(b"this is not an image at all"), "icon.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    with app.app_context():
+        assert models.list_plugins() == []
+        assert list(models.plugins_dir().iterdir()) == []
+
+
 def test_upload_rejects_non_zip_file(app, client):
     csrf = _login(client)
     resp = client.post(
@@ -303,7 +345,7 @@ def test_create_website_plugin_builds_a_valid_zip(app, client):
             "csrf_token": csrf,
             "name": "Cool Math Games",
             "url": "https://www.coolmathgames.com/",
-            "icon": (BytesIO(b"fake-icon-bytes"), "icon.png"),
+            "icon": (BytesIO(MINIMAL_PNG), "icon.png"),
         },
         content_type="multipart/form-data",
     )
@@ -317,7 +359,7 @@ def test_create_website_plugin_builds_a_valid_zip(app, client):
     with zipfile.ZipFile(zip_path) as zf:
         manifest = json.loads(zf.read("manifest.json"))
         assert manifest["url"] == "https://www.coolmathgames.com/"
-        assert zf.read("icon.png") == b"fake-icon-bytes"
+        assert zf.read("icon.png") == MINIMAL_PNG
 
 
 def test_create_website_plugin_enable_now_adds_it_to_the_profile(app, client):
@@ -328,7 +370,7 @@ def test_create_website_plugin_enable_now_adds_it_to_the_profile(app, client):
             "csrf_token": csrf,
             "name": "Cool Math Games",
             "url": "https://www.coolmathgames.com/",
-            "icon": (BytesIO(b"fake-icon-bytes"), "icon.png"),
+            "icon": (BytesIO(MINIMAL_PNG), "icon.png"),
             "enable_now": "on",
         },
         content_type="multipart/form-data",
@@ -348,7 +390,7 @@ def test_create_website_plugin_dedupes_id_on_name_collision(app, client):
                 "csrf_token": csrf,
                 "name": "Cool Math Games",
                 "url": "https://www.coolmathgames.com/",
-                "icon": (BytesIO(b"fake-icon-bytes"), "icon.png"),
+                "icon": (BytesIO(MINIMAL_PNG), "icon.png"),
             },
             content_type="multipart/form-data",
         )
@@ -365,7 +407,7 @@ def test_create_website_plugin_rejects_bad_url(app, client):
             "csrf_token": csrf,
             "name": "Sketchy",
             "url": "javascript:alert(1)",
-            "icon": (BytesIO(b"fake-icon-bytes"), "icon.png"),
+            "icon": (BytesIO(MINIMAL_PNG), "icon.png"),
         },
         content_type="multipart/form-data",
     )

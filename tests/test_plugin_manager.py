@@ -1,19 +1,13 @@
-import base64
 import json
 
 import pytest
 
 from launcher.plugin_manager import PluginValidationError, load_manifest, scan_plugins
-
-# A real (if minimal) 1x1 PNG — plain magic-number-only bytes used to work
-# as a stand-in icon here, but validate_manifest now actually decodes the
-# icon (see plugin_manager.py's 2026-08-03 fix), so the fixture needs a
-# genuinely loadable image or every test using it would fail for the wrong
-# reason.
-MINIMAL_PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQImWP4"
-    "//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC"
-)
+# A real (if minimal) 1x1 PNG — plain magic-number-only bytes used to work as
+# a stand-in icon here, but validate_manifest now actually decodes the icon
+# (see plugin_manager.py's 2026-08-03 fix), so the fixture needs a genuinely
+# loadable image or every test using it would fail for the wrong reason.
+from tests.assets import MINIMAL_PNG
 
 VALID_APP_MANIFEST = {
     "id": "tuxpaint",
