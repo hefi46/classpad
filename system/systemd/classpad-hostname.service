@@ -1,0 +1,21 @@
+[Unit]
+Description=Set classpad hostname from SMBIOS serial number
+Documentation=file:/opt/classpad/scripts/set-machine-hostname.sh
+
+# This is what personalises a machine restored from the Clonezilla golden
+# image: the image carries the golden machine's hostname, and the hostname is
+# the machine's identity as far as the server is concerned. Ordered before
+# network-pre.target (the documented way to run before any networking comes
+# up) so the DHCP request carries the right name, and before the display
+# manager so the launcher never polls the server under the golden identity.
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/classpad/scripts/set-machine-hostname.sh
+
+[Install]
+WantedBy=multi-user.target

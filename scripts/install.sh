@@ -214,20 +214,31 @@ install -o "$KIOSK_USER" -g "$KIOSK_USER" -m 755 \
     "$DEPLOY_DIR/system/openbox/autostart" \
     "/home/$KIOSK_USER/.config/openbox/autostart"
 
-echo "== [9/15] Installing plugin deployment timer (Phase 10) =="
-# System-level (/etc/systemd/system/), not the user-level unit dir above —
-# runs as root deliberately: plugin install.sh scripts are expected to run
-# with elevated privileges (see CLAUDE.md's Plugin System trust model), so
-# this stays a separate, root-owned background job rather than living
-# inside the unprivileged, always-on classpad-launcher.service.
+echo "== [9/15] Installing system-level systemd units =="
+# System-level (/etc/systemd/system/), not the user-level unit dir above.
+# The plugin deploy timer runs as root deliberately: plugin install.sh
+# scripts are expected to run with elevated privileges (see CLAUDE.md's
+# Plugin System trust model), so it stays a separate, root-owned background
+# job rather than living inside the unprivileged, always-on
+# classpad-launcher.service.
 cp "$DEPLOY_DIR/system/systemd/classpad-plugin-deploy.service" \
     /etc/systemd/system/classpad-plugin-deploy.service
 cp "$DEPLOY_DIR/system/systemd/classpad-plugin-deploy.timer" \
     /etc/systemd/system/classpad-plugin-deploy.timer
+# classpad-hostname.service re-derives the hostname from this machine's own
+# SMBIOS serial on every boot — what makes a machine restored from the
+# Clonezilla golden image give itself its own identity instead of answering
+# to the golden machine's name. See scripts/set-machine-hostname.sh.
+cp "$DEPLOY_DIR/system/systemd/classpad-hostname.service" \
+    /etc/systemd/system/classpad-hostname.service
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
 fi
 enable_and_start_if_live classpad-plugin-deploy.timer
+# enable only, not start: the hostname step below runs the same script
+# directly and immediately, so starting the unit here would just do the
+# identical work twice on this boot.
+systemctl enable classpad-hostname.service
 
 echo "== [10/15] Setting default volume =="
 # Boots muted at 0% on this hardware with no visible error (found on real
@@ -235,25 +246,12 @@ echo "== [10/15] Setting default volume =="
 amixer sset Master 70% unmute >/dev/null
 
 echo "== [11/15] Setting hostname from serial number =="
-SERIAL="$(dmidecode -s system-serial-number 2>/dev/null | tr -d '[:space:]')"
-if [ -z "$SERIAL" ] || [ "$SERIAL" = "None" ]; then
-    echo "install.sh: WARNING dmidecode returned no usable serial number; leaving hostname and machine_id untouched" >&2
-else
-    MACHINE_ID="CPad$SERIAL"
-    hostnamectl set-hostname "$MACHINE_ID"
-    # hostnamectl alone leaves /etc/hosts' 127.0.1.1 line pointing at the old
-    # name — found on real hardware: harmless but every subsequent `sudo`
-    # invocation prints "unable to resolve host <old-name>" until this is fixed.
-    if grep -q '^127\.0\.1\.1' /etc/hosts; then
-        sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$MACHINE_ID/" /etc/hosts
-    else
-        printf '127.0.1.1\t%s\n' "$MACHINE_ID" >> /etc/hosts
-    fi
-    # Written once here rather than re-derived at every boot: dmidecode needs
-    # root, and a later boot path might not have it (see pre-build-decisions.md §7).
-    echo "$MACHINE_ID" > "$DEPLOY_DIR/machine_id"
-    chown "$KIOSK_USER":"$KIOSK_USER" "$DEPLOY_DIR/machine_id"
-fi
+# Logic lives in set-machine-hostname.sh (extracted 2026-08-09) so there's
+# one implementation shared with classpad-hostname.service, installed in
+# step 9 — same reasoning as the wifi-configure.sh extraction below. Running
+# it here as well as at boot means a machine provisioned directly by this
+# script gets its name now rather than only after the next reboot.
+bash "$DEPLOY_DIR/scripts/set-machine-hostname.sh"
 
 echo "== [12/15] WiFi (WPA2-Enterprise PEAP/MSCHAPv2) =="
 # Logic lives in wifi-configure.sh (extracted 2026-08-06) so there's one
