@@ -4,6 +4,8 @@ import json
 import math
 import queue
 import threading
+import time
+import types
 
 import pytest
 
@@ -263,6 +265,7 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/config/"):
+            self.server.config_calls.append(self.path)
             self._send_json(self.server.config_response)
         else:
             self.send_response(404)
@@ -279,6 +282,7 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
 def stub_server():
     server = http.server.HTTPServer(("127.0.0.1", 0), _StubHandler)
     server.config_response = {"machine_id": "x", "plugins": [], "force_home": False}
+    server.config_calls = []
     server.telemetry_calls = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -496,36 +500,105 @@ def test_run_poller_writes_server_status_not_ok_on_failure(monkeypatch, tmp_path
     assert status["ok"] is False
 
 
-def test_run_poller_refresh_request_forces_an_immediate_poll(monkeypatch, tmp_path, stub_server, stub_server_url):
-    # poll_interval deliberately huge — the only way a poll happens inside
-    # run_briefly()'s short window is via the refresh-request flag.
-    monkeypatch.setattr(config, "SERVER_URL_FILE", tmp_path / "server_url")
-    monkeypatch.setenv(config.SERVER_URL_ENV_VAR, stub_server_url)
-    monkeypatch.setattr(config, "CONFIG_CACHE_FILE", tmp_path / "config_cache.json")
-    monkeypatch.setattr(config, "SERVER_STATUS_FILE", tmp_path / "server_status")
-    refresh_file = tmp_path / "refresh_requested"
-    monkeypatch.setattr(config, "REFRESH_REQUEST_FILE", refresh_file)
-    monkeypatch.setattr(process_manager, "ACTIVITY_FILE", str(tmp_path / "classpad_activity"))
-    monkeypatch.setattr(config, "scan_plugins", lambda: [DummyPlugin(0)])
+def _fake_early_boot_time(uptime=0.5):
+    """A stand-in for config's `time` module reporting a just-booted machine.
+
+    time.monotonic()'s origin is boot, so "half a second into uptime" is the
+    state a real classpad is in when the launcher starts — the launcher is
+    started from the openbox autostart at login, which happens seconds after
+    power-on. The returned clock still advances at the real rate, so callers
+    (including _wait_until's own deadline) behave normally; only the origin
+    moves.
+    """
+    offset = time.monotonic() - uptime
+    return types.SimpleNamespace(monotonic=lambda: time.monotonic() - offset, time=time.time)
+
+
+def _wait_until(predicate, timeout=2.0):
+    """Poll `predicate` until true or the deadline passes; returns its result.
+
+    Real wall-clock waits (rather than a fixed sleep sized to a guess) — the
+    poller runs on its own thread against a real local HTTP server, and this
+    hardware is slow enough that a fixed sleep would be either flaky or
+    needlessly slow.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class _RefreshHarness:
+    """Runs run_poller with an effectively infinite poll_interval, so the only
+    polls that can happen are the startup one and refresh-triggered ones.
+
+    Fakes a freshly booted machine (see _fake_early_boot_time below), which is
+    what the poll-scheduling bug these tests cover was actually sensitive to —
+    without it they'd quietly pass against the buggy code on any host whose
+    uptime already exceeds poll_interval.
+    """
+
+    def __init__(self, monkeypatch, tmp_path, stub_server_url):
+        monkeypatch.setattr(config, "time", _fake_early_boot_time())
+        monkeypatch.setattr(config, "SERVER_URL_FILE", tmp_path / "server_url")
+        monkeypatch.setenv(config.SERVER_URL_ENV_VAR, stub_server_url)
+        monkeypatch.setattr(config, "CONFIG_CACHE_FILE", tmp_path / "config_cache.json")
+        monkeypatch.setattr(config, "SERVER_STATUS_FILE", tmp_path / "server_status")
+        self.refresh_file = tmp_path / "refresh_requested"
+        monkeypatch.setattr(config, "REFRESH_REQUEST_FILE", self.refresh_file)
+        monkeypatch.setattr(process_manager, "ACTIVITY_FILE", str(tmp_path / "classpad_activity"))
+        monkeypatch.setattr(config, "scan_plugins", lambda: [DummyPlugin(0)])
+        self.update_queue = queue.Queue(maxsize=1)
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(
+            target=config.run_poller,
+            args=(self.update_queue, self.stop_event),
+            kwargs=dict(poll_interval=9999, telemetry_interval=9999, tick=0.02),
+            daemon=True,
+        )
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_event.set()
+        self.thread.join(timeout=2)
+
+
+def test_run_poller_polls_immediately_at_startup(monkeypatch, tmp_path, stub_server, stub_server_url):
+    # Regression: last_poll used to be seeded with 0.0 and compared against
+    # time.monotonic(), whose origin is boot — so on a freshly booted machine
+    # (i.e. every real one, since the launcher starts at boot) the first poll
+    # waited for *uptime* to exceed poll_interval instead of firing right
+    # away. A huge poll_interval here means only the startup poll can happen.
     stub_server.config_response = {"machine_id": "11e-TEST", "plugins": [{"id": "plugin-0"}], "force_home": False}
-    refresh_file.touch()
 
-    update_queue = queue.Queue(maxsize=1)
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=config.run_poller,
-        args=(update_queue, stop_event),
-        kwargs=dict(poll_interval=9999, telemetry_interval=9999, tick=0.02),
-        daemon=True,
-    )
-    thread.start()
-    thread.join(timeout=0.3)
-    stop_event.set()
-    thread.join(timeout=1)
+    with _RefreshHarness(monkeypatch, tmp_path, stub_server_url) as harness:
+        assert _wait_until(lambda: len(stub_server.config_calls) >= 1), "no startup poll"
+        applied = harness.update_queue.get(timeout=1)
 
-    applied = update_queue.get_nowait()
     assert [p.id for p in applied] == ["plugin-0"]
-    assert not refresh_file.exists()
+    assert len(stub_server.config_calls) == 1
+
+
+def test_run_poller_refresh_request_forces_an_immediate_poll(monkeypatch, tmp_path, stub_server, stub_server_url):
+    stub_server.config_response = {"machine_id": "11e-TEST", "plugins": [{"id": "plugin-0"}], "force_home": False}
+
+    with _RefreshHarness(monkeypatch, tmp_path, stub_server_url) as harness:
+        # Let the startup poll land and settle, so the second poll below can
+        # only be attributable to the refresh request.
+        assert _wait_until(lambda: len(stub_server.config_calls) >= 1), "no startup poll"
+        harness.update_queue.get(timeout=1)
+        assert not _wait_until(lambda: len(stub_server.config_calls) >= 2, timeout=0.2), (
+            "polled again without a refresh request despite poll_interval=9999"
+        )
+
+        harness.refresh_file.touch()
+        assert _wait_until(lambda: len(stub_server.config_calls) >= 2), "refresh request did not force a poll"
+        assert _wait_until(lambda: not harness.refresh_file.exists()), "refresh request was not consumed"
 
 
 # --- lock-to-app ------------------------------------------------------------

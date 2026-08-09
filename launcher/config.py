@@ -387,8 +387,16 @@ def run_poller(
     this project has repeatedly found on real hardware elsewhere.
     """
     machine_id = get_machine_id()
-    last_poll = 0.0
-    last_telemetry = 0.0
+    # None, not 0.0 — these are compared against time.monotonic(), whose
+    # origin is the machine's boot time, so 0.0 doesn't mean "long ago", it
+    # means "at boot". Seeding them with 0.0 made the first poll/telemetry
+    # wait until *uptime* passed the interval rather than until the interval
+    # had elapsed since the poller started, and made the refresh-now button
+    # below a silent no-op during the first POLL_INTERVAL_SECONDS of uptime
+    # (which is exactly when the launcher is running, since it starts at
+    # boot). None means "never done yet" and always fires immediately.
+    last_poll = None
+    last_telemetry = None
     last_activity_sent = object()  # sentinel, guaranteed != any real activity value
     last_applied_ids = None
     last_background_state = None
@@ -404,10 +412,12 @@ def run_poller(
         server_url = get_server_url()
         now = time.monotonic()
 
-        if refresh_requested():
-            last_poll = 0.0  # forces the poll below to run this tick
+        # Consumed every tick regardless of whether a poll follows, so a
+        # request made while the server URL is unset doesn't sit around and
+        # fire later at an unrelated moment.
+        force_poll = refresh_requested()
 
-        if server_url and now - last_poll >= poll_interval:
+        if server_url and (force_poll or last_poll is None or now - last_poll >= poll_interval):
             last_poll = now
             try:
                 response = fetch_config(server_url, machine_id)
@@ -456,7 +466,11 @@ def run_poller(
                     last_lock_state = _apply_lock(cached, last_lock_state, lock_queue)
 
         current_activity = _read_current_activity()
-        if server_url and (now - last_telemetry >= telemetry_interval or current_activity != last_activity_sent):
+        if server_url and (
+            last_telemetry is None
+            or now - last_telemetry >= telemetry_interval
+            or current_activity != last_activity_sent
+        ):
             try:
                 post_telemetry(
                     server_url,
