@@ -33,6 +33,7 @@ KILL_LIST = [
     "cheese",
     "soffice.bin",  # `soffice` is a wrapper script that execs this; comm is the real binary
     "luanti",  # Debian's current package/binary name for Minetest; comm confirmed on real hardware
+    "xterm",  # terminal plugin (staff-only, excluded from the default catalogue — see plugins/terminal)
 ]
 
 _current_process = None

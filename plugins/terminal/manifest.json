@@ -1,0 +1,9 @@
+{
+  "id": "terminal",
+  "name": "Terminal",
+  "version": "1.0.0",
+  "type": "app",
+  "launch_command": "/usr/bin/xterm -fa 'DejaVu Sans Mono' -fs 14 -bg '#4A4358' -fg '#FFFCF7'",
+  "icon": "icon.png",
+  "description": "Staff-only recovery shell. Not part of the default catalogue or any classroom app set — upload via the admin portal and enable it only when on-site troubleshooting needs a terminal on the machine itself, then disable it again. Runs as the unprivileged classpad user, but that user can still read/write everything a kiosk session can — treat this the same as any other plugin install.sh: trusted-admin-only, never for children."
+}
