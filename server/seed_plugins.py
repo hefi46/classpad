@@ -24,6 +24,13 @@ default on/off state before it's part of the automatic seed, not an
 automatic "everything on by default"). memory-game/storybook/emotion-checkin
 are deliberately absent from both lists — they're currently placeholder
 directories (just a .gitkeep, no manifest.json) with no scope decided yet.
+
+plugins/terminal is deliberately absent from both lists too, but for the
+opposite reason: it's a real, working plugin (a staff-only xterm shell for
+on-site recovery, added 2026-08-12), just one that must never reach a
+machine automatically. Keeping it out of the seed means it only ever exists
+on a machine's catalogue if an admin consciously uploads it through the
+portal — see plugins/terminal/manifest.json's description.
 """
 
 import sys
