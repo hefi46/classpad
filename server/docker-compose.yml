@@ -1,8 +1,12 @@
+name: classpad
+
 services:
-  server:
+  classpad-server:
     build:
       context: ..
       dockerfile: server/Dockerfile
+    image: classpad-server
+    container_name: classpad-server
     ports:
       - "5000:5000"
     environment:
